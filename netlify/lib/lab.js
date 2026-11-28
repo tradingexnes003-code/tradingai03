@@ -4,6 +4,7 @@
 // - Semua hasil dalam satuan R (1R = jarak entry ke SL), sudah dikurangi biaya spread, supaya adil dibandingkan antar plan.
 const core = require('./core');
 const tower = require('./tower');
+const livelab = require('./livelab'), liveq = require('./liveq');
 const { SIGS, EXTRA, guardSl, htfDir, volRatio, effRatio } = require('./labsig');
 
 const BAD = ['TERLEWAT', 'BATAL', 'PASAR SEPI'];
@@ -22,7 +23,7 @@ const fresh = () => ({ open: {}, pend: {}, trades: {}, elig: {}, until: {}, used
 const getCfg = async store => {
   const c = (await store.get('config', { type: 'json' }).catch(() => null)) || {};
   const profiles = {}; for (const id of Object.keys(PROFILES)) profiles[id] = { ...PROFILES[id], ...((c.profiles || {})[id] || {}) };
-  return { enabled: c.enabled !== false, costR: isFinite(c.costR) ? +c.costR : DEF.costR, onlyExness: c.onlyExness !== false, profiles };
+  return { enabled: c.enabled !== false, costR: isFinite(c.costR) ? +c.costR : DEF.costR, onlyExness: c.onlyExness !== false, profiles, live: { ...livelab.LIVE_DEF, ...(c.live || {}) } };
 };
 const getState = async store => ({ ...fresh(), ...((await store.get('state', { type: 'json' }).catch(() => null)) || {}) });
 const hourOf = t => { const h = parseInt(String(t).slice(11, 13), 10); return isFinite(h) ? h : null; };
@@ -181,7 +182,7 @@ function stepFlip(st, id, P, cfg, sym, g, v, specs, asset, vh = []) {
     const q = st.flipRun[key]; entryNow = !q.done && q.n >= P.confirmN + 1; if (entryNow) q.done = true;
   } else entryNow = !!prev && prev !== state;
   if (!entryNow || st.open[id].some(o => o.s === sym)) return;
-  if (gap > 45) { ev(st, id, `${sym} flip ${state} terlewat (data terakhir ${Math.round(gap)} menit lalu), menunggu flip berikutnya`); return; }
+  if (gap > 3 * (cfg.tfMin || 15)) { ev(st, id, `${sym} flip ${state} terlewat (data terakhir ${Math.round(gap)} menit lalu), menunggu flip berikutnya`); return; }
   if (P.trendFilter && htfDir(vh) !== state) { ev(st, id, `${sym} flip ${state} dilewati: tidak searah tren EMA H1`); return; }
   if (P.sess && !inSess(P, lastT)) { ev(st, id, `${sym} flip ${state} dilewati: di luar sesi ${P.sess[0]}-${P.sess[1]}`); return; }
   if (P.erMin > 0) { const er = effRatio(v, 20); if (er < P.erMin) { ev(st, id, `${sym} flip ${state} dilewati: pasar sideways (efisiensi ${er.toFixed(2)} < ${P.erMin})`); return; } }
@@ -231,7 +232,7 @@ function baseline(tst, costR) {
   return { h1: by(x => (x.kind || 'H1') === 'H1'), m15: by(x => x.kind === 'M15' || x.kind === 'KONF') };
 }
 
-async function summary(store, tstore, mt5) {
+async function summary(store, tstore, mt5, owner) {
   const cfg = await getCfg(store), st = await getState(store), tst = await tower.getState(tstore, await tower.getCfg(tstore)), b = baseline(tst, cfg.costR);
   const rows = [
     { id: 'base_h1', name: 'H1 plan (Control Tower, real-paper)', base: true, ...stats(b.h1) },
@@ -244,7 +245,14 @@ async function summary(store, tstore, mt5) {
   const rep = mt5 ? ((await mt5.get('account_report', { type: 'json' }).catch(() => null)) || {}) : {}, specsOut = (rep.specs || []).map(x => ({ s: x.s, vmin: x.vmin, pu: x.pu, spr: x.spr }));
   const openPos = {}; for (const [id, P] of Object.entries(cfg.profiles)) if (P.entry === 'flip') openPos[id] = (st.open[id] || []).map(p => { const px = (st.last[p.s] || {}).price; return { s: p.s, dir: p.dir, entry: p.entry, since: p.t0, price: px != null ? px : null, pct: px ? +(sgn(p.dir) * (px - p.entry) / p.entry * 100).toFixed(2) : null }; });
   const pending = []; for (const [id, P] of Object.entries(cfg.profiles)) for (const q of (st.pend[id] || [])) { const px = (st.last[q.s] || {}).price; pending.push({ plan: P.name, s: q.s, dir: q.dir, entry: q.entry, sl: q.sl, tp: q.tp, bars: q.bars, price: px != null ? px : null, distPct: px ? +(Math.abs(px - q.entry) / px * 100).toFixed(2) : null }); }
-  return { fwd: st.fwd || null, specs: specsOut, cfg, since: st.since, lastRun: st.lastRun, symbols: st.last, skip: st.skip || {}, pending, rows, log: st.log.slice(0, 30), openPos, recent: Object.fromEntries(Object.keys(cfg.profiles).map(id => [id, (st.trades[id] || []).slice(0, 12)])) };
+  let liveX = {};
+  if (owner) {
+    const ack = mt5 ? await mt5.get('lablive_log', { type: 'json' }).catch(() => null) : null, qn = mt5 ? await liveq.count(mt5).catch(() => 0) : 0, L = cfg.live;
+    liveX = { live: L, liveLog: (st.liveLog || []).slice(0, 25), liveAck: (Array.isArray(ack) ? ack : []).slice(0, 25), liveQueue: qn, liveGate: L.id && st.trades ? livelab.gate(st.trades[L.id], stats) : null,
+      liveAcc: rep.receivedAt ? { equity: rep.equity, currency: rep.currency, active: rep.active || 0, positions: (rep.positions || []).map(p => ({ s: p.s, side: p.side, px: p.px, sl: p.sl })), tradeMode: rep.tradeMode, age: Math.round((Date.now() - rep.receivedAt) / 1000) } : null,
+      liveEnv: { auto: process.env.AUTO_TRADE_ENABLED === 'true', orders: process.env.MT5_ORDERS_ENABLED === 'true', allowLive: process.env.MT5_ALLOW_LIVE === 'true' } };
+  }
+  return { ...liveX, fwd: st.fwd || null, specs: specsOut, cfg, since: st.since, lastRun: st.lastRun, symbols: st.last, skip: st.skip || {}, pending, rows, log: st.log.slice(0, 30), openPos, recent: Object.fromEntries(Object.keys(cfg.profiles).map(id => [id, (st.trades[id] || []).slice(0, 12)])) };
 }
 
 // ---------- pemindaian ----------
@@ -266,7 +274,15 @@ async function runLab(store, tstore, mt5, manual, loader = defaultLoader) {
     if (!cfg.enabled || (!tcfg.enabled && !manual)) return { skipped: 'nonaktif' };
     core.setStore(tstore); // arahkan core ke penyimpanan data EA (px_*); tanpa ini pickSource selalu memilih Twelve Data
     const st = await getState(store); if (!st.fwd) st.fwd = Date.now(); // penanda awal uji maju bersih (varian baru dipilih setelah melihat data sebelum ini)
-    const specs = mt5 ? ((await mt5.get('account_report', { type: 'json' }).catch(() => null)) || {}).specs : null;
+    const acc = mt5 ? await mt5.get('account_report', { type: 'json' }).catch(() => null) : null, specs = acc ? acc.specs : null;
+    // konteks eksekusi real untuk varian live (satu kali per putaran)
+    const L = cfg.live, liveOn = !!(L.on && L.id && cfg.profiles[L.id] && cfg.profiles[L.id].entry === 'flip');
+    const lctx = { far: +process.env.G62_TP_FAR_R || 10, opens: 0, kill: false, lossPct: 0, maxLoss: ((tcfg.auto || {}).maxDailyLossPct) || 25 };
+    if (liveOn && mt5 && !L.dryRun) {
+      const kl = await mt5.get('auto_kill', { type: 'json' }).catch(() => null), day = await mt5.get('auto_day', { type: 'json' }).catch(() => null), today = new Date().toISOString().slice(0, 10);
+      lctx.kill = !!((tcfg.auto || {}).kill || (kl && kl.on));
+      const d0 = day && day.d === today ? day.equity : (acc && acc.equity); lctx.lossPct = d0 > 0 && acc ? (d0 - acc.equity) / d0 * 100 : 0;
+    }
     const syms = (Array.isArray(tcfg.symbols) ? tcfg.symbols : []).filter((it, i, a) => it && it.s && a.findIndex(x => x && String(x.s).toUpperCase().replace(/[^A-Z0-9]/g, '') === String(it.s).toUpperCase().replace(/[^A-Z0-9]/g, '')) === i).slice(0, 6);
     for (const it of syms) {
       const sym = it.s, asset = tower.assetOf(sym, it.a);
@@ -275,7 +291,17 @@ async function runLab(store, tstore, mt5, manual, loader = defaultLoader) {
         const { v, vh, src } = await loader(tstore, sym, tcfg, cfg), lastT = v[v.length - 1].t;
         if ((st.last[sym] || {}).t === lastT) continue; // belum ada candle M15 baru
         const g = core.god(vh, v, tcfg.rr, { h: tcfg.htf, l: tcfg.ltf, m15Min: 1 });
-        for (const [id, P] of Object.entries(cfg.profiles)) { if (P.on) (P.entry === 'flip' ? stepFlip : stepProfile)(st, id, P, cfg, sym, g, v, specs, asset, vh); }
+        for (const [id, P] of Object.entries(cfg.profiles)) {
+          const isLive = liveOn && id === L.id; // varian live selalu dijalankan walau tombol 'on' lab-nya mati
+          if (!(P.on || isLive)) continue;
+          if (P.entry !== 'flip') { stepProfile(st, id, P, cfg, sym, g, v, specs, asset, vh); continue; }
+          const before = isLive ? livelab.snap(st, id, sym) : null, t0 = isLive ? (st.trades[id] || [])[0] : null;
+          stepFlip(st, id, P, cfg, sym, g, v, specs, asset, vh);
+          if (isLive && mt5) {
+            try { await livelab.handle({ st, L, id, P, sym, before, after: livelab.snap(st, id, sym), openPos: (st.open[id] || []).find(o => o.s === sym), tradeNew: (st.trades[id] || [])[0] !== t0 ? (st.trades[id] || [])[0] : null, price: v[v.length - 1].c, lastT, specs, acc, mt5, tcfg, ctx: lctx, exName: core.exName, stats }); }
+            catch (e) { livelab.lg(st, 'ERR', `${sym}: ${String(e.message).slice(0, 100)}`); }
+          }
+        }
         st.last[sym] = { t: lastT, status: g.status, hOk: g.h.ok, mOk: g.m.ok, price: v[v.length - 1].c, dir: g.dir, atr: +core.atr(v).toFixed(8), src: src || null, vol: v.slice(-21).every(x => x.vol > 0) ? 'tick' : 'proxy', at: Date.now() };
         if (st.skip) delete st.skip[sym];
       } catch (e) {
@@ -290,11 +316,30 @@ async function runLab(store, tstore, mt5, manual, loader = defaultLoader) {
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, +x));
 // Simpan konfigurasi (daftar putih; hanya parameter yang aman).
-async function setConfig(store, body) {
+async function setConfig(store, body, mt5) {
   const cur = (await store.get('config', { type: 'json' }).catch(() => null)) || {}, nx = { ...cur, profiles: { ...(cur.profiles || {}) } };
   if (typeof body.enabled === 'boolean') nx.enabled = body.enabled;
   if (isFinite(body.costR)) nx.costR = clamp(body.costR, 0, 1);
   if (typeof body.onlyExness === 'boolean') nx.onlyExness = body.onlyExness;
+  if (body.live && typeof body.live === 'object') {
+    const x = body.live, Lc = { ...livelab.LIVE_DEF, ...(cur.live || {}) };
+    if (typeof x.on === 'boolean') Lc.on = x.on;
+    if (typeof x.dryRun === 'boolean') Lc.dryRun = x.dryRun;
+    if (typeof x.skipGate === 'boolean') Lc.skipGate = x.skipGate;
+    if (isFinite(x.modal)) Lc.modal = Math.max(0, Math.round(x.modal));
+    if (isFinite(x.riskPct)) Lc.riskPct = clamp(x.riskPct, 0.1, 10);
+    if (['pct', 'sl'].includes(x.lotMode)) Lc.lotMode = x.lotMode;
+    if (isFinite(x.maxSlCostPct)) Lc.maxSlCostPct = clamp(x.maxSlCostPct, 1, 50);
+    if (isFinite(x.maxActive)) Lc.maxActive = Math.round(clamp(x.maxActive, 1, 6));
+    if (typeof x.id === 'string' && x.id !== Lc.id) {
+      if (x.id !== '' && !(PROFILES[x.id] && PROFILES[x.id].entry === 'flip')) throw new Error('Varian tidak dikenal untuk eksekusi.');
+      const rep = mt5 ? await mt5.get('account_report', { type: 'json' }).catch(() => null) : null;
+      if (Lc.id && rep && (rep.positions || []).length) throw new Error('Masih ada posisi real terbuka (' + rep.positions.map(p => p.s).join(', ') + '). Tutup posisi itu (atau tunggu kena SL/TP) sebelum mengganti varian: posisi dari varian lama tidak akan dikelola varian baru.');
+      Lc.id = x.id;
+    }
+    if (Lc.on && !Lc.id) Lc.on = false;
+    nx.live = Lc;
+  }
   for (const [id, x] of Object.entries(body.profiles || {})) {
     if (!PROFILES[id] || !x || typeof x !== 'object') continue; const p = nx.profiles[id] = { ...(nx.profiles[id] || {}) };
     if (typeof x.on === 'boolean') p.on = x.on;

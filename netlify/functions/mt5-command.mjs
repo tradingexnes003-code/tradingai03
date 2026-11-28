@@ -1,20 +1,30 @@
 import { getStore } from '@netlify/blobs';
+import liveq from '../lib/liveq.js';
 const text = (s,status=200) => new Response(s,{status,headers:{'content-type':'text/plain; charset=utf-8','cache-control':'no-store'}});
 const json = (o,status=200) => new Response(JSON.stringify(o),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 export default async req => {
   const key=process.env.EA_KEY;
   if(!key || req.headers.get('x-ea-key')!==key) return text('UNAUTHORIZED',401);
   const store=getStore('mt5-trading');
+  const liveLog=async e=>{ try{ const a=(await store.get('lablive_log',{type:'json'}).catch(()=>null))||[]; a.unshift({t:Date.now(),...e}); a.length=Math.min(a.length,60); await store.setJSON('lablive_log',a); }catch(x){} };
   if(req.method==='GET') {
-    const c=await store.get('command_current',{type:'json'}).catch(()=>null);
-    if(!c || c.status!=='PENDING' || Date.now()>c.expiresAt) return text('NONE');
+    let c=await store.get('command_current',{type:'json'}).catch(()=>null);
+    if(!c || c.status!=='PENDING' || Date.now()>c.expiresAt) {
+      // Tidak ada perintah menunggu: ambil perintah berikutnya dari antrean M15 Lab (satu per satu, berurutan per simbol)
+      const acc0=await store.get('account_report',{type:'json'}).catch(()=>null), pr=await liveq.promote(store,acc0);
+      for(const e of pr.expired) await liveLog({symbol:e.symbol,side:e.side,status:'KEDALUWARSA',message:'tidak sempat diproses EA sebelum batas waktu ('+(e.variant||'')+')'});
+      if(!pr.item) return text('NONE');
+      c={...pr.item,status:'PENDING',createdAt:Date.now(),expiresAt:Date.now()+120000,src:'lab'};
+      await store.setJSON('command_current',c);
+    }
     const kl=await store.get('auto_kill',{type:'json'}).catch(()=>null);
-    const isCancel=c.side==='CANCEL'||c.side==='CLOSE'; // pembatalan selalu boleh walau kill switch aktif (hanya mengurangi risiko)
-    if(kl && kl.on && !isCancel){ c.status='BLOCKED'; c.message='Kill switch aktif'; await store.setJSON('command_current',c); return text('NONE'); }
+    const isCancel=c.side==='CANCEL'||c.side==='CLOSE'||c.side==='MODIFY'; // pembatalan, penutupan, dan pengetatan SL selalu boleh walau kill switch aktif (hanya mengurangi risiko)
+    if(kl && kl.on && !isCancel){ c.status='BLOCKED'; c.message='Kill switch aktif'; await store.setJSON('command_current',c); if(c.src==='lab') await liveLog({symbol:c.symbol,side:c.side,status:'BLOCKED',message:c.message}); return text('NONE'); }
     const account=await store.get('account_report',{type:'json'}).catch(()=>null);
-    if(!account || Date.now()-account.receivedAt>60000 || account.connected!==true) { c.status='BLOCKED'; c.message='MT5 tidak terhubung atau laporan akun tidak segar'; await store.setJSON('command_current',c); return text('NONE'); }
-    if(!isCancel && account.tradeMode!=='DEMO' && process.env.MT5_ALLOW_LIVE!=='true') { c.status='BLOCKED'; c.message='Akun bukan DEMO; server live gate tertutup'; await store.setJSON('command_current',c); return text('NONE'); }
+    if(!account || Date.now()-account.receivedAt>60000 || account.connected!==true) { c.status='BLOCKED'; c.message='MT5 tidak terhubung atau laporan akun tidak segar'; await store.setJSON('command_current',c); if(c.src==='lab') await liveLog({symbol:c.symbol,side:c.side,status:'BLOCKED',message:c.message}); return text('NONE'); }
+    if(!isCancel && account.tradeMode!=='DEMO' && process.env.MT5_ALLOW_LIVE!=='true') { c.status='BLOCKED'; c.message='Akun bukan DEMO; server live gate tertutup'; await store.setJSON('command_current',c); if(c.src==='lab') await liveLog({symbol:c.symbol,side:c.side,status:'BLOCKED',message:c.message}); return text('NONE'); }
     // Pipe-delimited protocol keeps the MQL5 bridge dependency-free.
+    if(c.side==='MODIFY') return text([c.id,c.symbol,'MODIFY',0,c.sl,0,0,'T'].join('|'));
     if(isCancel) return text([c.id,c.symbol,c.side,c.ticket||0,0,0,0,c.side==='CLOSE'?'X':'C'].join('|'));
     return text([c.id,c.symbol,c.side,c.entry,c.sl,c.tp,c.riskPct,(c.mode==='market'?'M':c.mode==='plan'?'P':'N')+(c.slMode?'S':'')].join('|'));
   }
@@ -27,6 +37,7 @@ export default async req => {
         c.status=String(b.status||'UNKNOWN').slice(0,24); c.ackAt=Date.now(); c.ticket=String(b.ticket||'').slice(0,40); c.message=String(b.message||'').slice(0,240);
         await store.setJSON('command_current',c);
         await store.setJSON('last_ack',c);
+        if(c.src==='lab') await liveLog({symbol:c.symbol,side:c.side,status:c.status,message:c.message,ticket:c.ticket,variant:c.variant});
         return json({ok:true});
       }
       if(b.action==='report') {

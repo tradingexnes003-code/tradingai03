@@ -196,7 +196,7 @@ function god(v1raw, v15, minRR = 3, tf = {}) {
   const c1 = v1.map(x => x.c), n = c1.length - 1, ref = c1[n], e20 = ema(c1, 20), e50 = ema(c1, 50);
   // Arah tren H1 = EMA20 vs EMA50 (lambat). Dulu arah memakai harga vs ALMA(9) yang sangat cepat: begitu harga pullback ke zona, bias langsung berbalik
   // dan zona yang dituju berubah jadi zona arah sebaliknya, sehingga "harga di zona" dan "tren kuat" nyaris tidak pernah terjadi bersamaan.
-  const gs = g62(v15); if (!gs.state) throw new Error('Data God 62 kurang (butuh beberapa candle TF alternatif)');
+  const gs = g62(v15, (tf && tf.altMin) || G62.altMin); if (!gs.state) throw new Error('Data God 62 kurang (butuh beberapa candle TF alternatif)');
   const h1signal = gs.flip, trend = gs.state === 'BUY' ? 'naik' : 'turun', kuat = true; // ARAH = sinyal God 62 (ALMA2 open/close, TF 15m x8), bukan EMA20/50
   const A1 = atr(v1), A15 = atr(v15), ZB = atr(v1, G62.boxAtr) * (G62.box / 10), buy = trend === 'naik';
   const last = v15[v15.length - 1], price = last.c;

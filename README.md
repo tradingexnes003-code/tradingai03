@@ -312,3 +312,29 @@ Dari hasil uji maju (TRAIL +7.5% dan TP1.5R +5.2% pada 27 trade; sisanya negatif
 - **Uji maju bersih**: hanya trade setelah versi ini terpasang. Varian turunan dipilih setelah melihat data lama, jadi hasil lama tidak bisa dipakai sebagai bukti.
 - **Lab berjalan tiap 5 menit** (fungsi `labmon`), bukan hanya menit 02/17/32/47, supaya flip, TP, dan trailing terdeteksi lebih cepat setelah candle tutup.
 - **Uji mundur cepat**: `node tools/flip_lab.js BTCUSDm.csv ETHUSDm.csv XAUUSDm.csv` menjalankan SEMUA varian pada data historis MT5 (mesin yang sama dengan lab). Data dibagi BELAJAR dan UJI menurut waktu; varian yang bagus di BELAJAR tetapi jelek di UJI adalah kebetulan. Semua trade disimpan ke CSV. Pakai minimal ~3 bulan data M15 per simbol.
+
+## Pembaruan v14v: eksekusi real mengikuti varian M15 Lab
+
+Kotak **⚡ Eksekusi real mengikuti varian lab** (hanya pemilik) di panel Proyeksi. Lab tetap pengambil keputusan; sistem menerjemahkannya jadi perintah EA setelah tiap candle M15 tertutup:
+
+- **OPEN**: order market saat varian membuka posisi (SL awal = riskAtr x ATR; TP varian, atau TP jauh 10R untuk varian trailing karena EA mewajibkan TP).
+- **MODIFY** (baru, EA v1.72): geser SL real saat varian memindah SL ke impas atau trailing. Hanya boleh mengetatkan SL; tetap diizinkan walau kill switch aktif.
+- **CLOSE**: tutup posisi real saat varian keluar (God 62 berbalik, dll.).
+- Klik **▶ Real** pada varian di tabel proyeksi untuk memilihnya; atur **modal alokasi** (0 = seluruh ekuitas) dan **% risiko per trade** (atau mode lot minimum dengan plafon biaya SL), lalu Terapkan. Mengganti varian ditolak selama masih ada posisi real terbuka.
+- Pengaman: dry-run menyala secara bawaan (hanya mencatat); gerbang server (AUTO_TRADE_ENABLED, MT5_ORDERS_ENABLED, MT5_ALLOW_LIVE); kill switch; batas rugi harian; maks posisi aktif; spread maks 15% dari SL; satu posisi real per simbol; perlindungan kirim ganda; syarat data untuk LIVE (>= 30 trade, rata-rata R > 0, P(edge) >= 90%) kecuali pemilik mencentang "Lewati syarat data".
+- Antrean perintah (`netlify/lib/liveq.js`): perintah dikirim satu per satu ke EA, urut per simbol; OPEN menunggu sampai simbol itu tidak punya posisi; perintah kedaluwarsa dibuang dan dicatat.
+- EA v1.72 wajib dipasang. Atur input EA `MaxTotalActive` >= maks posisi aktif, dan `DryRun=false` untuk live. TP di bawah `MinRiskReward` (1.2R) ditolak EA.
+- Perbedaan dengan simulasi: harga masuk real terjadi 1 sampai 5 menit setelah candle tutup (lab berjalan tiap 5 menit) dengan spread dan slippage nyata, sedangkan lab mengisi di harga tutup candle.
+
+## Pembaruan v14w: uji mundur multi-timeframe (BELAJAR/UJI)
+
+`tools/flip_lab.js` kini menguji semua varian God62 Baru pada beberapa timeframe sekaligus, dan membagi hasil menurut waktu:
+
+    node tools/flip_lab.js BTCUSDm.csv ETHUSDm.csv XAUUSDm.csv --tf=15,60,240 [--plans] [--split=0.6] [--spreadpct=0.01]
+
+- `--tf` = timeframe grafik (menit, kelipatan 15), dibentuk dari data M15. TF 15 identik dengan lab live. God 62 memakai TF alternatif = `--mult` x TF (bawaan 8: TF 60 -> 480 menit, TF 240 -> 1920 menit). ATR, SL, TP, dan trailing ikut memakai candle TF itu.
+- Spread dihitung per trade dari `--spreadpct` (atau `--spread=BTCUSDm:6,XAUUSDm:0.24`), jadi di TF lambat biaya spread dalam R otomatis lebih kecil.
+- **BELAJAR vs UJI** menurut WAKTU (sama untuk semua varian dan TF). Varian diurutkan menurut BELAJAR saja; UJI = hasil pada data yang tidak dipakai memilih. Ada ringkasan per TF: berapa varian positif di BELAJAR, di BELAJAR dan UJI, rata-rata semua varian di UJI, dan "5 teratas BELAJAR -> rata-rata UJI".
+- `--plans` ikut menguji plan M15 lain (PINBAR-SR, EMA-PULLBACK, dll.) pada TF 15.
+- Semua trade disimpan ke CSV (`--out`) dengan kolom tf dan periode (BELAJAR/UJI).
+- core.god menerima `tf.altMin` (TF alternatif God 62); nilai bawaan tetap 120 menit, jadi lab live tidak berubah.
