@@ -196,7 +196,7 @@ function god(v1raw, v15, minRR = 3, tf = {}) {
   const c1 = v1.map(x => x.c), n = c1.length - 1, ref = c1[n], e20 = ema(c1, 20), e50 = ema(c1, 50);
   // Arah tren H1 = EMA20 vs EMA50 (lambat). Dulu arah memakai harga vs ALMA(9) yang sangat cepat: begitu harga pullback ke zona, bias langsung berbalik
   // dan zona yang dituju berubah jadi zona arah sebaliknya, sehingga "harga di zona" dan "tren kuat" nyaris tidak pernah terjadi bersamaan.
-  const gs = g62(v15, (tf && tf.altMin) || G62.altMin); if (!gs.state) throw new Error('Data God 62 kurang (butuh beberapa candle TF alternatif)');
+  const gs = g62(v15); if (!gs.state) throw new Error('Data God 62 kurang (butuh beberapa candle TF alternatif)');
   const h1signal = gs.flip, trend = gs.state === 'BUY' ? 'naik' : 'turun', kuat = true; // ARAH = sinyal God 62 (ALMA2 open/close, TF 15m x8), bukan EMA20/50
   const A1 = atr(v1), A15 = atr(v15), ZB = atr(v1, G62.boxAtr) * (G62.box / 10), buy = trend === 'naik';
   const last = v15[v15.length - 1], price = last.c;
@@ -296,7 +296,7 @@ function god(v1raw, v15, minRR = 3, tf = {}) {
   const EXIT = process.env.EXIT_G62 !== 'false', FARR = +(process.env.G62_TP_FAR_R) || 10;
   const far = (e, s) => e == null || s == null ? null : (buy ? e + FARR * Math.abs(e - s) : e - FARR * Math.abs(e - s));
   const tpOut = EXIT ? far(entry, sl) : tp1, mTpOut = mTp === null ? null : (EXIT ? far(mEntry, mSl) : mTp), pTpOut = EXIT ? far(pE, pSl) : pTp, tpTOut = EXIT ? far(price, slT) : tpT;
-  return { exitMode: EXIT ? 'G62' : 'TP', trend, kuat, h1signal, h1time: gs.flip ? gs.t : v1[n].t, g62: { state: gs.state, flip: gs.flip, age: gs.age, tfMin: gs.tfMin, aligned: gAlign, conf: gConf }, dir: buy ? 'BUY' : 'SELL', basis, htf: tf.h || '1h', ltf: tf.l || '15min', h: { chk: hchk, ok: hOk, total: 8, core: hCore, layak }, grade,
+  return { exitMode: EXIT ? 'G62' : 'TP', trend, kuat, h1signal, h1time: gs.flip ? gs.t : v1[n].t, g62: { state: gs.state, flip: gs.flip, age: gs.age, tfMin: gs.tfMin, t: gs.t, aligned: gAlign, conf: gConf }, dir: buy ? 'BUY' : 'SELL', basis, htf: tf.h || '1h', ltf: tf.l || '15min', h: { chk: hchk, ok: hOk, total: 8, core: hCore, layak }, grade,
     m: { preview: mEntry !== null ? null : { entry: f(price), sl: f(slT), tp: f(tpTOut), rr: +(rwT / rkT).toFixed(2), basis: tpBasis }, tpBasis: mEntry === null ? null : tpBasis, trend: ltfTrend, rsi: +R15.toFixed(1), atr: +A15.toPrecision(3), chk, ok: mOk, total: 7, core: mCore, entry: mEntry === null ? null : f(mEntry), sl: mSl === null ? null : f(mSl), tp: mTpOut === null ? null : f(mTpOut), rr: mRr,
       plan: { entry: f(pE), sl: f(pSl), tp: f(pTpOut), rr: pRr, armed: mEntry !== null } }, entry: f(entry), entryLo: f(lo), entryHi: f(hi), sl: f(sl),
     tp1: f(tpOut), tp2: EXIT || tp2 === null ? null : f(tp2), tp: f(tpOut), tpRef: f(tp1), rr, minRR, status, dist, trig: status === 'SIAP ENTRY',
