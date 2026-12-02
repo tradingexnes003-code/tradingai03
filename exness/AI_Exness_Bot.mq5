@@ -4,7 +4,7 @@
 //| Orders are NEVER sent unless EnableExecution=true.                |
 //+------------------------------------------------------------------+
 #property strict
-#property version "1.71"
+#property version "1.72"
 #property description "AI Exness Bot - controlled execution bridge; demo-only by default"
 
 #include <Trade/Trade.mqh>
@@ -162,6 +162,39 @@ void ProcessClose(const string id,const string symbol)
    Ack(id,(done==found?"CLOSED":"FAILED"),"",IntegerToString(done)+"/"+IntegerToString(found)+" posisi ditutup");
 }
 
+// Memperketat SL posisi milik EA (impas / trailing dari M15 Lab). HANYA boleh mengetatkan SL (mengurangi risiko); TP tidak diubah; aman diulang.
+void ProcessModify(const string id,const string symbol,const double newSlIn)
+{
+   if(!EnableExecution){ Ack(id,"BLOCKED","","EA EnableExecution=false"); return; }
+   long mode=AccountInfoInteger(ACCOUNT_TRADE_MODE);
+   if(!AllowLiveAccount && mode!=ACCOUNT_TRADE_MODE_DEMO){ Ack(id,"BLOCKED","","Akun bukan DEMO; AllowLiveAccount=false"); return; }
+   if(!DryRun && (!TerminalInfoInteger(TERMINAL_CONNECTED) || !MQLInfoInteger(MQL_TRADE_ALLOWED) || !TerminalInfoInteger(TERMINAL_TRADE_ALLOWED))){ Ack(id,"BLOCKED","","Terminal/koneksi/Algo Trading tidak mengizinkan trading"); return; }
+   int digits=(int)SymbolInfoInteger(symbol,SYMBOL_DIGITS); double point=SymbolInfoDouble(symbol,SYMBOL_POINT);
+   double newSl=NormalizeDouble(newSlIn,digits);
+   MqlTick tick; if(!SymbolInfoTick(symbol,tick)){ Ack(id,"FAILED","","Tidak ada tick untuk simbol ini"); return; }
+   double minGap=MathMax((double)SymbolInfoInteger(symbol,SYMBOL_TRADE_STOPS_LEVEL),(double)SymbolInfoInteger(symbol,SYMBOL_TRADE_FREEZE_LEVEL))*point;
+   trade.SetExpertMagicNumber(MagicNumber);
+   int found=0,done=0,skipped=0; string why="";
+   for(int j=PositionsTotal()-1;j>=0;j--)
+   {
+      ulong t=PositionGetTicket(j); if(t==0) continue;
+      if(PositionGetInteger(POSITION_MAGIC)!=MagicNumber || PositionGetString(POSITION_SYMBOL)!=symbol) continue;
+      found++;
+      bool buy=(PositionGetInteger(POSITION_TYPE)==POSITION_TYPE_BUY);
+      double curSl=PositionGetDouble(POSITION_SL), curTp=PositionGetDouble(POSITION_TP);
+      bool tighter=(curSl<=0.0) || (buy ? newSl>curSl : newSl<curSl);
+      if(!tighter){ skipped++; why="SL baru tidak lebih ketat dari SL sekarang"; continue; }
+      bool sideOk=(buy ? (newSl<tick.bid-minGap) : (newSl>tick.ask+minGap));
+      if(!sideOk){ skipped++; why="SL baru terlalu dekat atau melewati harga pasar"; continue; }
+      if(DryRun){ done++; continue; }
+      if(trade.PositionModify(t,newSl,curTp)) done++;
+   }
+   if(found==0){ Ack(id,"MODIFIED","","Tidak ada posisi terbuka (sudah selesai)"); return; }
+   if(DryRun){ Ack(id,"DRYRUN","","Perubahan SL tervalidasi untuk "+IntegerToString(done)+" posisi (DryRun=true, tidak diubah)"); return; }
+   if(done==found){ Ack(id,"MODIFIED","",IntegerToString(done)+" posisi, SL baru "+DoubleToString(newSl,digits)); return; }
+   Ack(id,(skipped>0 && done==0 ? "REJECTED" : "FAILED"),"",IntegerToString(done)+"/"+IntegerToString(found)+" diubah; "+why);
+}
+
 void ProcessCommand(const string line)
 {
    string p[]; int n=StringSplit(line,'|',p);
@@ -172,6 +205,7 @@ void ProcessCommand(const string line)
    double entry=StringToDouble(p[3]), sl=StringToDouble(p[4]), tp=StringToDouble(p[5]), riskPct=StringToDouble(p[6]);
    if(id!="" && symbol!="" && side=="CANCEL"){ ProcessCancel(id,symbol,(ulong)StringToInteger(p[3])); return; }
    if(id!="" && symbol!="" && side=="CLOSE"){ ProcessClose(id,symbol); return; }
+   if(id!="" && symbol!="" && side=="MODIFY"){ ProcessModify(id,symbol,sl); return; }
    if(id=="" || symbol=="" || (side!="BUY" && side!="SELL")){ Print("Command invalid: ",line); return; }
    if(!EnableExecution){ Ack(id,"BLOCKED","","EA EnableExecution=false"); return; }
    long mode=AccountInfoInteger(ACCOUNT_TRADE_MODE);

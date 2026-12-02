@@ -1,6 +1,6 @@
 // Control Tower: pemantauan terjadwal, posisi PAPER (simulasi), riwayat winrate, email. Tidak ada order ke broker.
 const core = require('./core');
-const DEF = { enabled: false, symbols: [], htf: '1h', ltf: '15min', rr: 3, aiOpen: true, emailH: true, emailM: true, emailMn: true, emailPos: true, maxOpen: 6, paperPlan: true, paperCls: 'low', paperMode: 'h1', m15Min: 6, m15Go: false, paperRiskMode: 'pct', paperMaxSlCostPct: 50, paperMirror: false, modal: 2000000, riskPct: 1, auto: { enabled: false, dryRun: true, brain: true, judgeGate: true, judgeN: 30, costR: 0.1, riskPct: 0.25, maxDailyLossPct: 3, maxOpen: 1, cooldownMin: 30, kill: false, mode: 'near', cls: 'high', minSkor: 70 } };
+const DEF = { enabled: false, symbols: [], htf: '1h', ltf: '15min', rr: 3, aiOpen: true, emailH: true, emailM: true, emailMn: true, emailPos: true, maxOpen: 6, paperPlan: true, paperCls: 'low', paperMode: 'h1', m15Min: 6, m15Go: false, paperRiskMode: 'pct', paperMaxSlCostPct: 50, paperMirror: false, h4Gate: false, modal: 2000000, riskPct: 1, auto: { enabled: false, dryRun: true, brain: true, judgeGate: true, judgeN: 30, costR: 0.1, riskPct: 0.25, maxDailyLossPct: 3, maxOpen: 1, cooldownMin: 30, kill: false, mode: 'near', cls: 'high', minSkor: 70 } };
 const idr = n => (n < 0 ? '-' : '') + 'Rp' + String(Math.abs(Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 const fresh = () => ({ positions: [], pending: [], used: {}, locks: {}, go: {}, goWhy: {}, real: {}, realWhy: {}, retrig: {}, history: [], last: {}, log: [], counts: { SCN: 0, ANA: 0, BRN: 0, EXE: 0, RSK: 0 }, emails: 0, lastRun: null });
 const ttlOf = iv => ({ '1h': 600000, '2h': 900000, '4h': 1800000, '1day': 3600000 })[iv] || 600000;
@@ -65,8 +65,9 @@ function classPass(g, a, h1Only) {
 }
 const hPass = (g, a) => (a.cls || 'high') === 'score' ? (g.skor || 0) >= (+a.minSkor || 70) : g.h.ok >= (CLS[a.cls || 'high'] || CLS.high).h;
 // Entry M15 hanya saat syarat M15 terpenuhi minimal cfg.m15Min dari 7 (default 6) dan entry presisi aktif; harga entry dikunci saat itu.
-const nearReady = (g, a, cfg) => hPass(g, a) && g.m.ok >= (+cfg.m15Min || 6) && g.m.entry != null && (g.m.rr || 0) >= (g.minRR != null ? g.minRR : cfg.rr);
-const planReady = (g, a, cfg) => ['MENUNGGU', 'DEKAT ENTRY', 'BELUM LAYAK'].includes(g.status) && g.entry != null && g.sl != null && g.tp1 != null && (g.rr || 0) >= cfg.rr && classPass(g, a, true);
+const h4Ok = (g, cfg) => !cfg.h4Gate || !g.mtf || !g.mtf.h4 || g.mtf.h4.state === g.dir; // gerbang opsional: arah plan wajib searah tren H4 (God 62 H4)
+const nearReady = (g, a, cfg) => h4Ok(g, cfg) && hPass(g, a) && g.m.ok >= (+cfg.m15Min || 6) && g.m.entry != null && (g.m.rr || 0) >= (g.minRR != null ? g.minRR : cfg.rr);
+const planReady = (g, a, cfg) => h4Ok(g, cfg) && ['MENUNGGU', 'DEKAT ENTRY', 'BELUM LAYAK'].includes(g.status) && g.entry != null && g.sl != null && g.tp1 != null && (g.rr || 0) >= cfg.rr && classPass(g, a, true);
 // Dashboard hanya punya tab Forex dan Saham, jadi aset kripto sering tersimpan sebagai 'forex' dan dianggap tutup saat akhir pekan. Kenali kripto dari nama simbolnya.
 const CRYPTO_RE = /^(BTC|ETH|BNB|SOL|XRP|ADA|DOGE|LTC|AVAX|TRX|BCH|XLM)(USD|USDT|EUR|JPY|IDR)?$/;
 function assetOf(sym, a) { return CRYPTO_RE.test(String(sym).toUpperCase().replace(/[^A-Z]/g, '')) ? 'crypto' : a; }
@@ -383,6 +384,7 @@ async function runOnceInner(store, manual, mt5) {
       const src = await core.pickSource(sym, [cfg.ltf, cfg.htf]), v = (await core.candles(sym, cfg.ltf, 100, 50000, src)).slice(0, -1), vh = await htfData(store, sym, cfg.htf, src);
       if (prev.src && prev.src !== src) ev(st, 'SCN', sym, 'sumber data beralih ke ' + (src === 'exness' ? 'Exness' : 'Twelve Data'));
       const g = core.god(vh, v, cfg.rr, { h: cfg.htf, l: cfg.ltf, m15Min: cfg.m15Min }), price = v[v.length - 1].c, lastT = v[v.length - 1].t;
+      if (cfg.htf === '1h') { try { g.mtf = core.mtfSummary(vh, v); } catch (e) { /* tanpa 3 acuan */ } }
       const pNeed = cfg.paperRiskMode === 'sl' || !!cfg.paperMirror, pSpecs = pNeed && mt5 ? ((await mt5.get('account_report', { type: 'json' }).catch(() => null)) || {}).specs : null;
       // PLAN H1 (paper): pending LIMIT mengikuti plan dashboard. Terisi saat harga menyentuh entry, lalu dipantau SL/TP seperti posisi biasa.
       st.pending = st.pending || [];
@@ -447,7 +449,7 @@ async function runOnceInner(store, manual, mt5) {
         ev(st, 'ANA', sym, `entry ${g.ltf} DIKUNCI: ${g.dir} @${lk.entry} SL ${lk.sl} TP ${lk.tp} (R:R 1:${lk.rr}, ${g.ltf} ${g.m.ok}/7); dibiarkan terbuka sampai ada plan baru`);
       }
       const goOnce = (k, m) => { if (st.goWhy[k] !== m) { st.goWhy[k] = m; return true; } return false; };
-      ev(st, 'SCN', sym, `${g.htf} ${g.h.ok}/8 · ${g.ltf} ${g.m.ok}/7 · ${g.status}${lk ? ' · entry terkunci' : ''}`);
+      ev(st, 'SCN', sym, `${g.htf} ${g.h.ok}/8 · ${g.ltf} ${g.m.ok}/7 · ${g.status}${g.mtf ? ` · H4 ${g.mtf.h4.state === 'BUY' ? '▲' : '▼'} H1 ${g.mtf.ready ? '✓' : '○'} M15 ${g.mtf.entry ? '✓' : '○'}` : ''}${lk ? ' · entry terkunci' : ''}`);
       const pModeEff = cfg.m15Go ? 'm15' : (cfg.paperMode || 'h1');
       if (cfg.paperPlan !== false) {
         const BAD = ['TERLEWAT', 'BATAL', 'PASAR SEPI'], hOkGate = classPass(g, { cls: cfg.paperCls || 'low' }, true) && !BAD.includes(g.status) && g.sl != null && g.tp1 != null;

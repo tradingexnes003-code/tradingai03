@@ -10,6 +10,15 @@ function htfDir(vh) {
   const e20 = emaLast(c, 20), e50 = emaLast(c, 50), l = last(c);
   return e20 > e50 && l > e50 ? 'BUY' : e20 < e50 && l < e50 ? 'SELL' : null;
 }
+// Kondisi tren H1 (candle H1 tertutup): arah = EMA20 vs EMA50; str = jarak EMA20-EMA50 dalam ATR(H1) (makin besar makin kuat; mengecil = tren melemah);
+// slopeOk = EMA50 searah arah; atr = ATR(14) H1 (dipakai sebagai satuan SL/trailing agar mengikuti volatilitas H1).
+function h1Trend(vh) {
+  const cl = vh.slice(0, -1); if (cl.length < 60) return null;
+  const c = cl.map(x => x.c), e20 = emaLast(c, 20), e50 = emaLast(c, 50), e50p = emaLast(c.slice(0, -3), 50), A = core.atr(cl);
+  if (!(A > 0) || e20 === e50) return null;
+  const dir = e20 > e50 ? 'BUY' : 'SELL';
+  return { dir, str: Math.abs(e20 - e50) / A, slopeOk: dir === 'BUY' ? e50 > e50p : e50 < e50p, atr: A, t: cl[cl.length - 1].t };
+}
 // Kekuatan volume sebuah candle terhadap rata-rata 20 candle sebelumnya.
 // Memakai tick volume MT5 bila EA sudah mengirimnya (real:true); bila belum, memakai range candle sebagai pengganti (real:false).
 function volRatio(v, i) {
@@ -144,30 +153,33 @@ Object.assign(EXTRA, {
 const NEWF = { ...flipBase, hardSl: true, riskAtr: 3, tpR: 0, beR: 0, trail: 0, trailAt: 1, confirmN: 0, erMin: 0, volX: 0, fam: 'ref' };
 EXTRA.g62tr = { ...NEWF, name: 'GOD62-BARU+TRAIL', trail: 1.5, trailAt: 1, desc: 'ACUAN. SL 3 ATR; setelah +1R SL mengekor 1.5 ATR di belakang harga. Mengunci sebagian untung bila harga balik sebelum God 62 berbalik.' };
 EXTRA.g62t15 = { ...NEWF, name: 'GOD62-BARU+TP1.5R', riskAtr: 2, tpR: 1.5, desc: 'ACUAN. SL 2 ATR, TP 1.5R. Keluar mana yang lebih dulu: TP, SL, atau God 62 berbalik.' };
+const flags = (p, fam) => (p.beR ? ` +BE${p.beR}` : '') + (p.trendFilter ? ' +H1' : '') + (p.erMin ? ' +ER' : '') + (fam === 'trail' && p.tpR ? ` +TP${p.tpR}R` : '') + (fam === 'target' && p.trail ? ` +TR${p.trail}x@${p.trailAt}R` : '');
+const addFam = (id, fam, p) => {
+  const q = { ...NEWF, fam, ...p }, nm = fam === 'trail' ? `G62-TR ${q.trail}x@${q.trailAt}R SL${q.riskAtr}${flags(q, fam)}` : `G62-TP ${q.tpR}R SL${q.riskAtr}${flags(q, fam)}`;
+  const ds = fam === 'trail'
+    ? `Turunan TRAIL: SL ${q.riskAtr} ATR; trailing ${q.trail} ATR mulai setelah +${q.trailAt}R${q.beR ? `; impas di +${q.beR}R` : ''}${q.trendFilter ? '; hanya searah tren EMA H1' : ''}${q.erMin ? '; lewati pasar sideways' : ''}${q.tpR ? `; TP ${q.tpR}R` : ''}. Keluar juga saat God 62 berbalik.`
+    : `Turunan TP1.5R: SL ${q.riskAtr} ATR; TP ${q.tpR}R${q.beR ? `; impas di +${q.beR}R` : ''}${q.trail ? `; trailing ${q.trail} ATR setelah +${q.trailAt}R` : ''}${q.trendFilter ? '; hanya searah tren EMA H1' : ''}${q.erMin ? '; lewati pasar sideways' : ''}. Keluar juga saat God 62 berbalik.`;
+  EXTRA[id] = { ...q, name: nm, desc: ds };
+};
+// keluarga TRAIL (acuan: SL3, trail 1.5x mulai 1R)
+[
+  { riskAtr: 3, trail: 1.0, trailAt: 1 }, { riskAtr: 3, trail: 1.25, trailAt: 1 }, { riskAtr: 3, trail: 2.0, trailAt: 1 },
+  { riskAtr: 3, trail: 1.5, trailAt: 0.5 }, { riskAtr: 3, trail: 1.5, trailAt: 0.75 }, { riskAtr: 3, trail: 1.5, trailAt: 1.5 },
+  { riskAtr: 2.5, trail: 1.5, trailAt: 1 }, { riskAtr: 2, trail: 1.5, trailAt: 1 }, { riskAtr: 2, trail: 1.0, trailAt: 0.75 },
+  { riskAtr: 2, trail: 1.25, trailAt: 1 }, { riskAtr: 4, trail: 2.0, trailAt: 1 },
+  { riskAtr: 3, trail: 1.5, trailAt: 1, beR: 0.7 }, { riskAtr: 3, trail: 1.5, trailAt: 1, trendFilter: true },
+  { riskAtr: 3, trail: 1.5, trailAt: 1, erMin: 0.25 }, { riskAtr: 3, trail: 1.5, trailAt: 1, tpR: 4 }
+].forEach((p, i) => addFam('g62T' + String(i + 1).padStart(2, '0'), 'trail', p));
+// keluarga TARGET (acuan: SL2, TP 1.5R)
+[
+  { riskAtr: 2, tpR: 1.2 }, { riskAtr: 2, tpR: 1.8 }, { riskAtr: 2, tpR: 2 }, { riskAtr: 2, tpR: 2.5 },
+  { riskAtr: 1.5, tpR: 1.5 }, { riskAtr: 1.5, tpR: 2 }, { riskAtr: 2.5, tpR: 1.5 }, { riskAtr: 2.5, tpR: 1.2 },
+  { riskAtr: 3, tpR: 1 }, { riskAtr: 3, tpR: 1.5 }, { riskAtr: 1.75, tpR: 1.5 },
+  { riskAtr: 2, tpR: 1.5, beR: 0.8 }, { riskAtr: 2, tpR: 1.5, trendFilter: true }, { riskAtr: 2, tpR: 1.5, erMin: 0.25 },
+  { riskAtr: 2, tpR: 2, trail: 1.5, trailAt: 1 }
+].forEach((p, i) => addFam('g62P' + String(i + 1).padStart(2, '0'), 'target', p));
 // tiga varian awal ditandai sebagai pembanding
 ['g62tv', 'g62sl', 'g62tf'].forEach(id => { EXTRA[id].fam = 'base'; });
-
-// ---- METODE BARU: IKUT TREN H1 (stop-and-reverse mengikuti tren H1). Posisi selalu searah tren H1 (EMA20 vs EMA50 H1 dan harga vs EMA50);
-// saat tren H1 berbalik, posisi ditutup dan langsung dibuka berlawanan (ikut jual / ikut beli). 1R = slH1 x ATR(14) H1, SL keras.
-// Ke-30 varian turunan God62 sebelumnya dihapus: pada uji maju (26 trade) semuanya rugi (-18% sampai -47%, P(edge) 0-15%).
-// 'DETEKSI' = tiga aturan pemutus dini untuk trade yang kelihatan akan rugi:
-//   STALL : setelah stallBars candle M15 keuntungan terbesar belum mencapai stallR x R  -> keluar (trade mandek)
-//   CUT   : setelah cutBars candle masih rugi >= cutR x R dan tidak pernah untung >= 0.2R -> keluar (trade yang tidak pernah jalan)
-//   LEMAH : selisih EMA20-EMA50 H1 (dalam ATR H1) menyusut di bawah weakFrac x puncaknya sejak masuk (puncak >= 0.3 ATR) sebelum untung 1R -> keluar (tren melemah)
-// reentry = setelah keluar, boleh masuk lagi searah tren H1 saat God 62 (M15 x 8) berbalik searah tren (pengatur waktu masuk).
-const H1T = { ...flipBase, entry: 'h1t', fam: 'h1t', hardSl: true, riskAtr: 0, slH1: 2.5, tpR: 0, beR: 0, trail: 0, trailAt: 1, strengthMin: 0, reentry: false, stallBars: 0, stallR: 0.3, cutBars: 0, cutR: 0.5, weakFrac: 0, erMin: 0 };
-const DET = { stallBars: 16, stallR: 0.3, cutBars: 6, cutR: 0.5, weakFrac: 0.5 };
-const h1t = (id, name, desc, p) => { EXTRA[id] = { ...H1T, ...p, name, desc }; };
-h1t('h1t01', 'H1T-MURNI', 'ACUAN IKUT TREN. Selalu searah tren H1; SL 2.5 ATR H1; keluar hanya saat SL kena atau tren H1 berbalik, lalu langsung berbalik arah (ikut jual/beli).', {});
-h1t('h1t02', 'H1T-TRAIL', 'Sama, ditambah SL mengekor 2 ATR H1 setelah +1R untuk mengunci untung.', { trail: 2, trailAt: 1 });
-h1t('h1t03', 'H1T-TRAIL +KUAT', 'Seperti TRAIL, tetapi tidak langsung masuk saat tren H1 berbalik: menunggu tren terbukti kuat (selisih EMA20-EMA50 >= 0.4 ATR H1, maks 96 candle M15), baru ikut.', { trail: 2, trailAt: 1, strengthMin: 0.4 });
-h1t('h1t04', 'H1T-TRAIL +G62', 'Seperti TRAIL; setelah keluar boleh masuk lagi searah tren H1 saat God 62 berbalik searah tren.', { trail: 2, trailAt: 1, reentry: true });
-h1t('h1t05', 'H1T-TRAIL +DETEKSI', 'Seperti TRAIL, ditambah deteksi dini trade rugi: STALL (16 candle belum 0.3R), CUT (6 candle rugi 0.5R tanpa pernah untung), LEMAH (tren H1 menyusut setengah dari puncak).', { trail: 2, trailAt: 1, ...DET });
-h1t('h1t06', 'H1T-TRAIL +G62 +DETEKSI', 'TRAIL, masuk ulang lewat God 62, dan deteksi dini trade rugi.', { trail: 2, trailAt: 1, reentry: true, ...DET });
-h1t('h1t07', 'H1T-SL2 TR1.5 +G62 +DETEKSI', 'Lebih rapat: SL 2 ATR H1, trailing 1.5 ATR H1, masuk ulang lewat God 62, deteksi dini.', { slH1: 2, trail: 1.5, trailAt: 1, reentry: true, ...DET });
-h1t('h1t08', 'H1T-SL3.5 TR3', 'Lebih sabar: SL 3.5 ATR H1, trailing 3 ATR H1 setelah +1R, tanpa deteksi dini.', { slH1: 3.5, trail: 3, trailAt: 1 });
-h1t('h1t09', 'H1T-TP3R +DETEKSI', 'SL 2.5 ATR H1, TP 3R, deteksi dini trade rugi. Keluar juga saat tren H1 berbalik.', { tpR: 3, ...DET });
-h1t('h1t10', 'H1T-LENGKAP', 'Gabungan: tren kuat, trailing, impas di +0.8R, masuk ulang lewat God 62, deteksi dini.', { trail: 2, trailAt: 1, beR: 0.8, strengthMin: 0.4, reentry: true, ...DET });
 // Rasio efisiensi Kaufman: 1 = bergerak lurus, mendekati 0 = bolak-balik (sideways).
 function effRatio(v, n = 20) {
   if (v.length < n + 1) return 1;
@@ -184,4 +196,48 @@ function guardSl(dir, entry, sl, A, pad = 0) {
   if (buy ? s >= entry : s <= entry) return null;
   return s;
 }
-module.exports = { SIGS, EXTRA, guardSl, htfDir, volRatio, impulse, retest, effRatio };
+// ---- Keluarga TREN-H1: IKUT TREN H1, bukan membalik tiap God 62 berbalik. Gagasan: arah ditentukan tren H1 (EMA20/EMA50); God 62 M15 hanya menentukan WAKTU masuk
+// (pullback selesai dan berbalik searah tren). Saat tren H1 berbalik, posisi ditutup dan sistem IKUT arah baru (jual saat tren berbalik turun).
+// Keluar: SL (satuan ATR H1), tren H1 berbalik, dan penyaring dini 'akan rugi' (tren melemah / posisi tidak bergerak dan menekan).
+// Counter-flip God 62 M15 TIDAK menutup posisi (itu kebisingan di arah tren).
+const TRB = { on: true, entry: 'trend', fam: 'trend', hardSl: true, sig: 'both', riskAtr: 1, strMin: 0.3, slope: true, erMin: 0, trail: 0, trailAt: 1, beR: 0, tpR: 0, weak: 0, early: null, sess: null };
+const addTr = (id, name, desc, p) => { EXTRA[id] = { ...TRB, name, desc, ...p }; };
+addTr('trPB', 'TREN-H1 PULLBACK', 'Masuk searah tren H1 saat pullback selesai (God 62 M15 berbalik searah tren). SL 1 ATR(H1). Keluar saat tren H1 berbalik atau kena SL. Tanpa membalik arah.', { sig: 'pb' });
+addTr('trRV', 'TREN-H1 IKUT BERBALIK', 'Hanya mengikuti pembalikan tren H1: saat EMA20/EMA50 H1 berbalik, tutup posisi lama dan langsung ikut arah baru (jual saat tren berbalik turun). SL 1 ATR(H1).', { sig: 'rev' });
+addTr('trBO', 'TREN-H1 PULLBACK+BALIK', 'Gabungan: masuk di pullback searah tren dan ikut berbalik saat tren H1 berbalik. SL 1 ATR(H1). Dasar keluarga ini.', {});
+addTr('trTR', 'TREN-H1 +TRAIL', 'Dasar + trailing 1 ATR(H1) setelah untung +1R.', { trail: 1, trailAt: 1 });
+addTr('trWK', 'TREN-H1 +DETEKSI-MELEMAH', 'Dasar + keluar dini saat tren H1 melemah (jarak EMA20-EMA50 menyusut di bawah 0.15 ATR setelah sebelumnya kuat) sebelum benar-benar berbalik.', { weak: 0.15 });
+addTr('trEA', 'TREN-H1 +DETEKSI-RUGI', 'Dasar + keluar dini bila setelah 8 candle M15 posisi belum pernah untung >= 0.3R dan sudah rugi >= 0.6R (setup gagal), sebelum SL penuh.', { early: { bars: 8, mfe: 0.3, adv: 0.6 } });
+addTr('trER', 'TREN-H1 +ANTI-SIDEWAYS', 'Dasar + hanya masuk bila pasar M15 bergerak searah (efisiensi harga 20 candle >= 0.30).', { erMin: 0.3 });
+addTr('trST', 'TREN-H1 +TREN-KUAT', 'Dasar + masuk pullback hanya bila tren H1 kuat (jarak EMA >= 0.6 ATR dan EMA50 searah).', { strMin: 0.6 });
+addTr('trBE', 'TREN-H1 +BE', 'Dasar + SL digeser ke impas setelah untung +1R.', { beR: 1 });
+addTr('trT2', 'TREN-H1 +TP2R', 'Dasar + TP 2R (ambil untung) selain keluar saat tren berbalik.', { tpR: 2 });
+addTr('trS15', 'TREN-H1 SL1.5', 'Dasar dengan SL lebih lebar: 1.5 ATR(H1).', { riskAtr: 1.5 });
+addTr('trS07', 'TREN-H1 SL0.7', 'Dasar dengan SL lebih rapat: 0.7 ATR(H1).', { riskAtr: 0.7 });
+addTr('trAD', 'TREN-H1 ADAPTIF', 'Gabungan semua penyaring: trailing 1 ATR(H1) + deteksi tren melemah + deteksi setup rugi dini + anti-sideways + impas +1R. Paling responsif terhadap kondisi pasar; trade lebih sedikit.', { trail: 1, trailAt: 1, weak: 0.15, early: { bars: 8, mfe: 0.3, adv: 0.6 }, erMin: 0.25, beR: 1 });
+// ---- Keluarga 3 ACUAN (God 62 di tiga timeframe): H4 = TREN (arah), H1 = SINYAL siap (God 62 H1 searah H4), M15 = PEMICU entry (God 62 M15 berbalik searah).
+// Satu gagasan per varian: definisi siap (searah / baru berbalik), pemicu, aturan keluar (H1, H4, M15), SL dalam ATR(H1) atau ATR(H4), trailing, TP, impas, penyaring.
+const MTB = { on: true, entry: 'mtf', fam: 'mtf', hardSl: true, ready: 'aligned', freshBars: 3, trigger: 'm15', exit: 'h1', reverse: false, unit: 'h1', riskAtr: 1, alt4: 240, alt1: 60, alt15: 15, trail: 0, trailAt: 1, beR: 0, tpR: 0, erMin: 0, early: null, sess: null };
+const addMt = (id, name, desc, p) => { EXTRA[id] = { ...MTB, name, desc, ...p }; };
+const EARLY = { bars: 8, mfe: 0.3, adv: 0.6 };
+addMt('m3a01', '3A H4-H1-M15 DASAR', 'H4 = arah tren; H1 siap bila God 62 H1 searah H4; entry saat God 62 M15 berbalik searah. Keluar saat God 62 H1 berbalik. SL 1 ATR(H1).', {});
+addMt('m3a02', '3A KELUAR-H4', 'Dasar, tetapi keluar hanya saat tren H4 berbalik (menahan lebih lama). SL 1.5 ATR(H1).', { exit: 'h4', riskAtr: 1.5 });
+addMt('m3a03', '3A KELUAR-M15', 'Dasar, tetapi keluar cepat saat God 62 M15 berbalik melawan. SL 1 ATR(H1).', { exit: 'm15' });
+addMt('m3a04', '3A H1-BARU-BALIK3', 'H1 dianggap siap hanya bila baru berbalik searah H4 dalam 3 candle H1 terakhir (awal gelombang). Keluar saat H1 berbalik.', { ready: 'fresh', freshBars: 3 });
+addMt('m3a05', '3A H1-BARU-BALIK6+H4', 'H1 siap bila berbalik searah H4 dalam 6 candle H1 terakhir; keluar saat tren H4 berbalik. SL 1.5 ATR(H1).', { ready: 'fresh', freshBars: 6, exit: 'h4', riskAtr: 1.5 });
+addMt('m3a06', '3A +TRAIL', 'Dasar + trailing 1 ATR(H1) setelah untung +1R.', { trail: 1, trailAt: 1 });
+addMt('m3a07', '3A +TP2R', 'Dasar + TP 2R.', { tpR: 2 });
+addMt('m3a08', '3A +BE', 'Dasar + SL ke impas setelah untung +1R.', { beR: 1 });
+addMt('m3a09', '3A SL0.7', 'Dasar dengan SL rapat 0.7 ATR(H1).', { riskAtr: 0.7 });
+addMt('m3a10', '3A SL1.5', 'Dasar dengan SL 1.5 ATR(H1).', { riskAtr: 1.5 });
+addMt('m3a11', '3A SL2', 'Dasar dengan SL lebar 2 ATR(H1).', { riskAtr: 2 });
+addMt('m3a12', '3A IKUT-BERBALIK-H4', 'Keluar saat tren H4 berbalik dan langsung ikut arah baru bila H1 sudah searah (jual saat tren H4 berbalik turun). SL 1.5 ATR(H1).', { exit: 'h4', reverse: true, riskAtr: 1.5 });
+addMt('m3a13', '3A +ANTI-SIDEWAYS', 'Dasar + hanya masuk bila M15 bergerak searah (efisiensi 20 candle >= 0.30).', { erMin: 0.3 });
+addMt('m3a14', '3A +DETEKSI-RUGI', 'Dasar + keluar dini bila setelah 8 candle M15 belum pernah untung 0.3R dan sudah rugi 0.6R.', { early: EARLY });
+addMt('m3a15', '3A H4-8JAM', 'Tren memakai God 62 pada candle 8 jam (lebih lambat dan stabil), keluar saat tren berbalik. SL 1.5 ATR(H1).', { alt4: 480, exit: 'h4', riskAtr: 1.5 });
+addMt('m3a16', '3A PEMICU-H1', 'Masuk saat H1 baru berbalik searah H4 dan M15 sudah searah (pemicu ada di H1, bukan M15). Keluar saat H1 berbalik.', { trigger: 'h1' });
+addMt('m3a17', '3A M15-HALUS', 'Pemicu M15 memakai God 62 candle 30 menit (lebih halus, sinyal palsu lebih sedikit). Keluar saat H1 berbalik.', { alt15: 30 });
+addMt('m3a18', '3A SL-ATR-H4', 'SL dan trailing memakai ATR(H4): SL 0.5 ATR(H4), trailing 0.5 ATR(H4) setelah +1R; keluar saat tren H4 berbalik.', { unit: 'h4', riskAtr: 0.5, trail: 0.5, trailAt: 1, exit: 'h4' });
+addMt('m3a19', '3A ADAPTIF', 'Gabungan: trailing 1 ATR(H1) + impas +1R + deteksi rugi dini + anti-sideways. Keluar saat H1 berbalik. Trade sedikit, paling responsif.', { trail: 1, trailAt: 1, beR: 1, early: EARLY, erMin: 0.25 });
+addMt('m3a20', '3A KETAT', 'Syarat paling ketat: H1 baru berbalik (2 candle), anti-sideways, TP 3R, impas +1R. Keluar saat H1 berbalik.', { ready: 'fresh', freshBars: 2, erMin: 0.3, tpR: 3, beR: 1 });
+module.exports = { SIGS, EXTRA, guardSl, htfDir, h1Trend, volRatio, impulse, retest, effRatio };

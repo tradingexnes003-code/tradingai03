@@ -313,14 +313,49 @@ Dari hasil uji maju (TRAIL +7.5% dan TP1.5R +5.2% pada 27 trade; sisanya negatif
 - **Lab berjalan tiap 5 menit** (fungsi `labmon`), bukan hanya menit 02/17/32/47, supaya flip, TP, dan trailing terdeteksi lebih cepat setelah candle tutup.
 - **Uji mundur cepat**: `node tools/flip_lab.js BTCUSDm.csv ETHUSDm.csv XAUUSDm.csv` menjalankan SEMUA varian pada data historis MT5 (mesin yang sama dengan lab). Data dibagi BELAJAR dan UJI menurut waktu; varian yang bagus di BELAJAR tetapi jelek di UJI adalah kebetulan. Semua trade disimpan ke CSV. Pakai minimal ~3 bulan data M15 per simbol.
 
-## Pembaruan v14v: metode IKUT TREN H1 + deteksi dini trade rugi (hanya simulasi di M15 Lab)
+## Pembaruan v14v: eksekusi real mengikuti varian M15 Lab
 
-Hasil uji maju v14u: ke-30 varian turunan God62 rugi (-18% sampai -47%, P(edge) 0-15%, 10-27 trade). Varian yang dulu tampak bagus hanya punya 2 trade. Karena itu 30 varian turunan dihapus; GOD62-BARU+TRAIL, GOD62-BARU+TP1.5R, dan tiga pembanding awal tetap sebagai acuan.
+Kotak **⚡ Eksekusi real mengikuti varian lab** (hanya pemilik) di panel Proyeksi. Lab tetap pengambil keputusan; sistem menerjemahkannya jadi perintah EA setelah tiap candle M15 tertutup:
 
-Metode baru (famili "Ikut tren H1", 10 varian H1T-*): posisi selalu searah tren H1 (EMA20 vs EMA50 dan harga vs EMA50). Saat tren H1 berbalik, posisi ditutup dan langsung dibuka berlawanan (ikut jual atau ikut beli). 1R = slH1 x ATR(14) H1, SL keras.
-- **TRAIL**: SL mengekor setelah +1R. **KUAT**: menunggu tren terbukti kuat (selisih EMA20-EMA50 >= 0.4 ATR H1) sebelum ikut. **+G62**: setelah keluar boleh masuk lagi searah tren saat God 62 (M15 x 8) berbalik searah tren.
-- **DETEKSI** (respons terhadap kondisi pasar, mendeteksi trade yang kelihatan akan rugi): STALL (16 candle M15 belum mencapai 0.3R), CUT (6 candle masih rugi 0.5R dan tidak pernah untung 0.2R), LEMAH (selisih EMA H1 menyusut ke setengah puncaknya sebelum untung 1R).
-- Hasil keluar tercatat per trade: SL, TRAIL, BE, TP, STALL, CUT, LEMAH, H1-BALIK.
-- Uji cepat pada data historis: `node tools/flip_lab.js XAUUSD_M15.csv BTCUSDm_M15.csv ...` (kini ikut menjalankan varian H1T). Gunakan >= 3 bulan per simbol, dan utamakan varian positif di BELAJAR dan UJI dengan trade >= 30.
-- Tren H1 berbalik jarang (kira-kira beberapa kali per bulan per simbol), jadi uji maju di dashboard lambat mengumpulkan trade; uji CSV lebih cepat. Varian baru mulai dari nol (tanpa history).
-- Paket ini TIDAK berisi tombol "Real" atau label "dipakai" (tidak ada eksekusi real dari varian lab). Semua varian lab tetap simulasi.
+- **OPEN**: order market saat varian membuka posisi (SL awal = riskAtr x ATR; TP varian, atau TP jauh 10R untuk varian trailing karena EA mewajibkan TP).
+- **MODIFY** (baru, EA v1.72): geser SL real saat varian memindah SL ke impas atau trailing. Hanya boleh mengetatkan SL; tetap diizinkan walau kill switch aktif.
+- **CLOSE**: tutup posisi real saat varian keluar (God 62 berbalik, dll.).
+- Klik **▶ Real** pada varian di tabel proyeksi untuk memilihnya; atur **modal alokasi** (0 = seluruh ekuitas) dan **% risiko per trade** (atau mode lot minimum dengan plafon biaya SL), lalu Terapkan. Mengganti varian ditolak selama masih ada posisi real terbuka.
+- Pengaman: dry-run menyala secara bawaan (hanya mencatat); gerbang server (AUTO_TRADE_ENABLED, MT5_ORDERS_ENABLED, MT5_ALLOW_LIVE); kill switch; batas rugi harian; maks posisi aktif; spread maks 15% dari SL; satu posisi real per simbol; perlindungan kirim ganda; syarat data untuk LIVE (>= 30 trade, rata-rata R > 0, P(edge) >= 90%) kecuali pemilik mencentang "Lewati syarat data".
+- Antrean perintah (`netlify/lib/liveq.js`): perintah dikirim satu per satu ke EA, urut per simbol; OPEN menunggu sampai simbol itu tidak punya posisi; perintah kedaluwarsa dibuang dan dicatat.
+- EA v1.72 wajib dipasang. Atur input EA `MaxTotalActive` >= maks posisi aktif, dan `DryRun=false` untuk live. TP di bawah `MinRiskReward` (1.2R) ditolak EA.
+- Perbedaan dengan simulasi: harga masuk real terjadi 1 sampai 5 menit setelah candle tutup (lab berjalan tiap 5 menit) dengan spread dan slippage nyata, sedangkan lab mengisi di harga tutup candle.
+
+## Pembaruan v14w: uji mundur multi-timeframe (BELAJAR/UJI)
+
+`tools/flip_lab.js` kini menguji semua varian God62 Baru pada beberapa timeframe sekaligus, dan membagi hasil menurut waktu:
+
+    node tools/flip_lab.js BTCUSDm.csv ETHUSDm.csv XAUUSDm.csv --tf=15,60,240 [--plans] [--split=0.6] [--spreadpct=0.01]
+
+- `--tf` = timeframe grafik (menit, kelipatan 15), dibentuk dari data M15. TF 15 identik dengan lab live. God 62 memakai TF alternatif = `--mult` x TF (bawaan 8: TF 60 -> 480 menit, TF 240 -> 1920 menit). ATR, SL, TP, dan trailing ikut memakai candle TF itu.
+- Spread dihitung per trade dari `--spreadpct` (atau `--spread=BTCUSDm:6,XAUUSDm:0.24`), jadi di TF lambat biaya spread dalam R otomatis lebih kecil.
+- **BELAJAR vs UJI** menurut WAKTU (sama untuk semua varian dan TF). Varian diurutkan menurut BELAJAR saja; UJI = hasil pada data yang tidak dipakai memilih. Ada ringkasan per TF: berapa varian positif di BELAJAR, di BELAJAR dan UJI, rata-rata semua varian di UJI, dan "5 teratas BELAJAR -> rata-rata UJI".
+- `--plans` ikut menguji plan M15 lain (PINBAR-SR, EMA-PULLBACK, dll.) pada TF 15.
+- Semua trade disimpan ke CSV (`--out`) dengan kolom tf dan periode (BELAJAR/UJI).
+- core.god menerima `tf.altMin` (TF alternatif God 62); nilai bawaan tetap 120 menit, jadi lab live tidak berubah.
+
+## Pembaruan v14x: keluarga TREN-H1 (ikut tren H1, ikut berbalik) + statistik arah BUY/SELL
+
+Metode baru di M15 Lab (`entry: 'trend'`, 13 varian, mulai dari nol). Berbeda dari God62 yang membalik posisi tiap God 62 berbalik:
+
+- **Arah ditentukan tren H1** (EMA20 vs EMA50 H1 tertutup). God 62 M15 hanya menentukan WAKTU masuk: pullback selesai dan berbalik searah tren. Counter-flip M15 tidak menutup posisi (kebisingan di arah tren).
+- **Ikut berbalik**: saat tren H1 berbalik, posisi lama ditutup (`H1FLIP`) dan langsung ikut arah baru (jual saat tren berbalik turun).
+- **SL dan trailing dalam satuan ATR(H1)**, jadi otomatis mengikuti volatilitas pasar.
+- **Deteksi dini "akan rugi"**: `LEMAH` = tren H1 menyusut (jarak EMA20-EMA50 < 0.15 ATR setelah kuat), `EARLY` = setelah 8 candle M15 belum pernah untung >= 0.3R dan sudah rugi >= 0.6R. Penyaring entri: tren kuat, EMA50 searah, anti-sideways.
+- Varian: PULLBACK, IKUT BERBALIK, PULLBACK+BALIK (dasar), +TRAIL, +DETEKSI-MELEMAH, +DETEKSI-RUGI, +ANTI-SIDEWAYS, +TREN-KUAT, +BE, +TP2R, SL1.5, SL0.7, ADAPTIF (gabungan).
+- **Statistik arah**: kolom "Arah R/trade" (BUY vs SELL) di tabel proyeksi dan di history tiap varian; alat uji mundur menampilkan BUY/SELL per varian dan rata-rata arah per TF, plus ringkasan per keluarga.
+- Eksekusi real (▶ Real) mendukung varian TREN-H1; satuan biaya SL memakai ATR H1.
+- `tools/flip_lab.js` ikut menguji keluarga TREN-H1: `node tools/flip_lab.js BTCUSDm.csv ... --tf=15,60,240`.
+
+## Pembaruan v14y: tiga acuan H4 / H1 / M15 (God 62 di tiap timeframe)
+
+- **Konsep**: H4 = TREN (arah), H1 = SINYAL siap masuk (God 62 H1 searah H4), M15 = PEMICU entry (God 62 M15 berbalik searah). God 62 dihitung pada timeframe masing-masing (`core.mtf`, `core.mtfSummary`); H4 dibentuk dari candle H1.
+- **Dashboard**: tiap kartu simbol memuat strip "Tiga acuan (God 62)": H4 tren, H1 siap/belum, M15 pemicu, plus kalimat status (mis. "H4 dan H1 searah; menunggu M15 searah").
+- **Control Tower**: pilihan baru "Gerbang H4" (bawaan: tidak). Bila "Wajib searah tren H4", plan paper dan real hanya jalan bila arah plan searah tren H4. Log SCN menampilkan `H4 ▲/▼ · H1 ✓/○ · M15 ✓/○`.
+- **M15 Lab**: 20 varian baru keluarga "3 acuan" (`entry: 'mtf'`, id `m3a01` sampai `m3a20`): definisi siap (searah / baru berbalik 2-6 candle H1), pemicu (M15 atau H1), keluar (H1, H4, atau M15 berbalik), ikut berbalik saat H4 berbalik, SL dalam ATR(H1) atau ATR(H4), trailing, TP, impas, anti-sideways, deteksi rugi dini, serta varian H4 8 jam dan M15 30 menit. Mulai dari nol; eksekusi real (▶ Real) mendukung varian ini.
+- **Alat uji mundur** (`tools/flip_lab.js`) ikut menguji keluarga ini pada TF 15 (pada TF lain dilewati karena butuh M15 dan H1 sekaligus). Pada TF 15 dengan data 3-6 bulan, 4 simbol, perkirakan beberapa menit.

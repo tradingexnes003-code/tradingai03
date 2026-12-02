@@ -10,12 +10,12 @@ export default async req => {
     const store = getStore('lab'), tstore = getStore('tower');
     if (req.method === 'POST') {
       const b = await req.json().catch(() => ({}));
-      if (b.action === 'config') await lab.setConfig(store, b.config || {});
+      if (b.action === 'config') { try { await lab.setConfig(store, b.config || {}, getStore('mt5-trading')); } catch (e) { return J({ error: e.message }, 400); } }
       if (b.action === 'reset') await lab.reset(store);
       if (b.action === 'run') await lab.runLab(store, tstore, getStore('mt5-trading'), true);
     }
     const hq = new URL(req.url).searchParams.get('h');
     if (hq && req.method === 'GET') return J({ role: owner ? 'owner' : 'viewer', history: await lab.history(store, hq) });
-    return J({ role: owner ? 'owner' : 'viewer', ...(await lab.summary(store, tstore, getStore('mt5-trading'))) });
+    return J({ role: owner ? 'owner' : 'viewer', ...(await lab.summary(store, tstore, getStore('mt5-trading'), owner)) });
   } catch (e) { return J({ error: e.message }, 500); }
 };

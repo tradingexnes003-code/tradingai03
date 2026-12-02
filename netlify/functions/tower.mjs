@@ -15,7 +15,7 @@ export default async req => {
       const b = await req.json().catch(() => ({}));
       if (b.action === 'config' && b.config) {
         const c = b.config, cur = await tower.getCfg(store), nx = { ...cur };
-        for (const k of ['enabled', 'aiOpen', 'emailH', 'emailM', 'emailMn', 'emailPos', 'm15Go']) if (typeof c[k] === 'boolean') nx[k] = c[k];
+        for (const k of ['enabled', 'aiOpen', 'emailH', 'emailM', 'emailMn', 'emailPos', 'm15Go', 'h4Gate']) if (typeof c[k] === 'boolean') nx[k] = c[k];
         if (isFinite(c.modal) && c.modal >= 1000 && c.modal <= 1e10) nx.modal = Math.round(c.modal);
         if (typeof c.paperMirror === 'boolean') {
           nx.paperMirror = c.paperMirror;
